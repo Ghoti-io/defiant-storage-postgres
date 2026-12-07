@@ -447,7 +447,7 @@ TESTFLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs --cfla
 # coverage target does, because --coverage links the gcov runtime, whose
 # mangle_path check-symbols is right to reject in a shipping library and
 # wrong to reject in an instrumented one. Spelled as text's TEST_GATES is.
-TEST_GATES ?= check-symbols check-aliasing check-seams check-pg check-sizes
+TEST_GATES ?= check-symbols check-aliasing check-seams check-pg check-sizes check-sanitizer-build
 
 # Valgrind flags (exclude "still reachable" as it's not a leak)
 # --suppressions: see tests/valgrind.supp. It holds allocations that are
@@ -678,7 +678,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 ####################################################################
 
 # General commands
-.PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-aliasing check-seams check-pg check-sizes
+.PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-aliasing check-seams check-pg check-sizes check-sanitizer-build
 # Release build commands
 .PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch
 # Debug build commands
@@ -1229,6 +1229,22 @@ $(foreach pair,$(TEST_PAIRS),\
 	$(eval $(call asan-test-executable-rule,$(word 1,$(subst |, ,$(pair))),$(word 2,$(subst |, ,$(pair))))))
 
 ASAN_TEST_EXECUTABLES := $(addprefix $(ASAN_APP_DIR)/,$(addsuffix $(EXE_EXTENSION),$(TEST_NAMES)))
+
+# The ASan+UBSan tree is built with its own flags (-O1 and the
+# instrumentation), and with -Werror a warning that only those flags raise
+# fails test-asan while `make test` passes; that went unseen until someone ran
+# test-asan, because nothing else built the tree. So `make test` builds every
+# ASan+UBSan test program, the sanitized library objects, the test objects and
+# the links, without running them: running is test-asan's job. Building
+# them needs no Postgres server. Linux only,
+# where the sanitizer is part of the toolchain.
+check-sanitizer-build: ## Fail if the ASan+UBSan test programs stop building
+ifeq ($(OS_NAME), Linux)
+check-sanitizer-build: $(ASAN_TEST_EXECUTABLES)
+	@printf 'The ASan+UBSan test programs build.\n'
+else
+	@printf 'check-sanitizer-build: skipped (Linux only)\n'
+endif
 
 # ASan insists on being the first library loaded. A desktop session that sets
 # LD_PRELOAD for its own reasons (libgtk3-nocsd, for instance) puts something
