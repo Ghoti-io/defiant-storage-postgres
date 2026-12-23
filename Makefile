@@ -402,15 +402,15 @@ ifndef SKIP_DEP_CHECK
 $(error ghoti.io-defiant-storage was not found by pkg-config. Install defiant-storage into PREFIX, or point PKG_CONFIG_PATH at the directory holding its .pc file.)
 endif
 endif
-# libpq, the Postgres client library. It is built against only inside the
-# image that this repository's Containerfile defines (ghoti-build:gcc16 and
-# libpq-dev), never installed on a developer host.
+# libpq, the Postgres client library, version 17 or newer. The image that this
+# repository's Containerfile defines (ghoti-build:gcc16 and libpq-dev) has it; a
+# host that has its development files works too.
 LIBPQ_PC ?= libpq
 LIBPQ_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cflags $(LIBPQ_PC) 2>/dev/null)
 LIBPQ_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(LIBPQ_PC) 2>/dev/null)
 ifeq ($(strip $(LIBPQ_LIBS)),)
 ifndef SKIP_DEP_CHECK
-$(error libpq was not found by pkg-config (pkg-config libpq). It is never installed on a developer host: build in the image this repository's Containerfile defines, ghoti-build-pg (ghoti-build:gcc16 with libpq-dev): podman build -t ghoti-build-pg:gcc16-libpq17.11 -f Containerfile . , then run make there, or run the tests through tools/pg-test.sh; see documentation/postgres.md.)
+$(error libpq was not found by pkg-config (pkg-config libpq). Install the PostgreSQL client library, version 17 or newer, with its development files, or point PKG_CONFIG_PATH at the directory holding libpq.pc. Or build in the image this repository's Containerfile defines, ghoti-build-pg (ghoti-build:gcc16 with libpq-dev): podman build -t ghoti-build-pg:gcc16-libpq17.11 -f Containerfile . , then run make there, or run the tests through tools/pg-test.sh; see documentation/postgres.md.)
 endif
 endif
 # defiant-storage-sql: the dialect and the executor are this library's; every

@@ -1,7 +1,6 @@
 # The build image for defiant-storage-postgres: ghoti-build:gcc16 and libpq.
 #
-# libpq is built against only inside this image, never on a developer host
-# (this library's pinned dependencies). Build it after ghoti-build:gcc16
+# It pins the libpq the library is built and tested with. Build it after ghoti-build:gcc16
 # (suite/Containerfile.build) exists in the same engine:
 #
 #   podman build -t ghoti-build-pg:gcc16-libpq17.11 -f Containerfile .

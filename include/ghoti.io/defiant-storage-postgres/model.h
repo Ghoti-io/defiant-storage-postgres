@@ -54,9 +54,8 @@
  * refused and left as it is: ::GDEFSTOR_ERR_UNSUPPORTED for a newer version,
  * ::GDEFSTOR_ERR_FORMAT otherwise, reported through GDEFSPG_Options::on_refusal.
  *
- * **libpq** is found with `pkg-config libpq` and is built against only
- * inside the image the repository's `Containerfile` defines; it is never
- * installed on a developer host.
+ * **libpq** is found with `pkg-config libpq` and has to be version 17 or
+ * newer. The image the repository's `Containerfile` defines has it.
  *
  * A store or key store made here is used from one thread at a time.
  */

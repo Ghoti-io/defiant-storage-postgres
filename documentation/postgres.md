@@ -126,10 +126,10 @@ step, the indexes built concurrently after it. A MAC is bound as `bytea`.
 
 ## 6. Building and testing
 
-libpq is found with `pkg-config libpq` and only inside the build image this
-repository's `Containerfile` defines (`ghoti-build:gcc16` plus the pinned
-`libpq-dev`); it is never installed on a developer host. Without it the
-Makefile stops and names the image.
+libpq is found with `pkg-config libpq`, and has to be version 17 or newer. The
+build image this repository's `Containerfile` defines (`ghoti-build:gcc16` plus
+the pinned `libpq-dev`) has it; a host with its development files installed works
+too. Without it the Makefile stops and says so.
 
 `make test` needs a server. `tools/pg-test.sh` starts one: the pinned
 `docker.io/library/postgres@sha256:885953...` (18.6, linux/amd64) in podman or
@@ -145,7 +145,7 @@ Locally, with the build image made once:
 
 ```
 podman build -t ghoti-build-pg:gcc16-libpq17.11 -f Containerfile .
-tools/pg-test.sh -- 'make test PREFIX=$PWD/../../.local-defiant-storage-postgres'
+tools/pg-test.sh -- 'make test PREFIX=/path/to/prefix'
 ```
 
 (the prefix holding its dependencies, built in the same image). Where the
