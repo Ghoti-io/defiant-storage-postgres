@@ -150,6 +150,137 @@ GDEFSTOR_Result KeyStoreOpen(const GDEFSTOR_KeyCipher * cipher,
 #include "model.inc"
 #include "keystore.inc"
 
+/* ---- two writers, one narrowing a target list ----------------------------- */
+
+namespace {
+
+using namespace model_conformance;
+
+/* Two stores on one tenant of one set of schemas, as two processes hold. */
+struct TwoStores {
+  std::string conninfo = pgrig::ThreadConninfo();
+  std::string prefix = pgrig::NewPrefix();
+  GDEFSTOR_Store * a = nullptr;
+  GDEFSTOR_Store * b = nullptr;
+
+  void Open(GDEFSTOR_Store ** out) {
+    GDEFSPG_Options opts = pgrig::Options(conninfo, prefix);
+    opts.on_refusal = Refused;
+    opts.lock_timeout_ms = 2000;
+    GDEFSTOR_ModelBackend model;
+    ASSERT_EQ(GDEFSPG_OK, gdefspg_model_backend(&opts, nullptr, &model));
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_store_open(&model, nullptr, nullptr, out));
+  }
+  ~TwoStores() {
+    gdefstor_store_destroy(a);
+    gdefstor_store_destroy(b);
+    pgrig::DropPrefix(conninfo, prefix);
+  }
+};
+
+GDEFSTOR_Result SaveRelated(GDEFSTOR_Write * w, uint64_t base,
+    const char * target) {
+  GDEFSTOR_Tree * t = Build(Related(target));
+  GDEFSTOR_RevisionMeta m = model_conformance::Meta();
+  uint64_t rev = 0;
+  GDEFSTOR_Result rc = gdefstor_entity_save(w, "p1", 2, base, &m, kLang,
+      kLangLen, t, &rev);
+  gdefstor_tree_free(t);
+  return rc;
+}
+
+/* A write that failed in the operation never commits. */
+GDEFSTOR_Result End(GDEFSTOR_Write * w, GDEFSTOR_Result op) {
+  if (op == GDEFSTOR_OK) {
+    return gdefstor_write_commit(w);
+  }
+  gdefstor_write_abort(w);
+  return op;
+}
+
+/* One store narrows `related` to posts while the other points p1 at a page,
+ * each before either commits, in both orders of the calls and of the commits:
+ * one of the two commits, the other is told of a conflict, and no post is
+ * left pointing where its type does not allow. */
+TEST(PgTargetWriters, ANarrowingAndASaveOfTheDroppedTypeDoNotBothCommit) {
+  for (int order = 0; order < 4; order++) {
+    SCOPED_TRACE("order " + std::to_string(order));
+    const bool save_first = (order & 1) != 0;
+    const bool saver_commits_first = (order & 2) != 0;
+    TwoStores s;
+    s.Open(&s.a);
+    s.Open(&s.b);
+    SpecHolder page(kPageType, {F("title", GDEFSTOR_FIELD_TEXT)});
+    SpecHolder tag(kTagType, {F("title", GDEFSTOR_FIELD_TEXT)});
+    SpecHolder post(kPost, PostType());
+    SpecHolder narrow(kPost, PostType({kPost}));
+    GDEFSTOR_Write * w = nullptr;
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_write_begin(s.a, kTenant, 2, nullptr, &w));
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_declare(w, &page.spec));
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_declare(w, &tag.spec));
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_declare(w, &post.spec));
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_create(w, kPageType,
+        std::strlen(kPageType), "g1", 2, "u1", 2, 500, nullptr));
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_create(w, kPost,
+        std::strlen(kPost), "p1", 2, "u1", 2, 500, nullptr));
+    ASSERT_EQ(GDEFSTOR_OK, SaveRelated(w, 0, "p1"));
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_commit(w));
+
+    GDEFSTOR_Write * narrower = nullptr;
+    GDEFSTOR_Write * saver = nullptr;
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_write_begin(s.a, kTenant, 2, nullptr, &narrower));
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_write_begin(s.b, kTenant, 2, nullptr, &saver));
+    GDEFSTOR_Result narrowing = GDEFSTOR_OK;
+    GDEFSTOR_Result saving = GDEFSTOR_OK;
+    if (save_first) {
+      saving = SaveRelated(saver, 1, "g1");
+      narrowing = gdefstor_type_declare(narrower, &narrow.spec);
+    } else {
+      narrowing = gdefstor_type_declare(narrower, &narrow.spec);
+      saving = SaveRelated(saver, 1, "g1");
+    }
+    if (saver_commits_first) {
+      saving = End(saver, saving);
+      narrowing = End(narrower, narrowing);
+    } else {
+      narrowing = End(narrower, narrowing);
+      saving = End(saver, saving);
+    }
+    EXPECT_NE(narrowing == GDEFSTOR_OK, saving == GDEFSTOR_OK)
+        << "narrowing " << narrowing << ", saving " << saving;
+    EXPECT_EQ(GDEFSTOR_ERR_CONFLICT,
+        narrowing == GDEFSTOR_OK ? saving : narrowing)
+        << "narrowing " << narrowing << ", saving " << saving;
+
+    GDEFSTOR_Type * type = nullptr;
+    GDEFSTOR_Tree * tree = nullptr;
+    GDEFSTOR_FieldInfo info;
+    std::memset(&info, 0, sizeof info);
+    info.size = sizeof info;
+    size_t at = 0;
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_get(s.a, kTenant, 2, kPost,
+        std::strlen(kPost), &type));
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_find(type, "related", 7, &at));
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_field(type, at, &info));
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_tree(s.a, kTenant, 2, "p1", 2,
+        kLang, kLangLen, 0, &tree));
+    Node now = Read(tree);
+    if (info.target_count == 1) {
+      EXPECT_EQ("p1", now.vals["related"].b);
+    } else {
+      EXPECT_EQ("g1", now.vals["related"].b);
+    }
+    gdefstor_tree_free(tree);
+    gdefstor_type_free(type);
+  }
+}
+
+}  // namespace
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   int rc = pgrig::RunAll();
