@@ -369,7 +369,7 @@ struct Collected {
   };
   struct E {
     GDEFSTOR_ModelEntity e;
-    std::string type, pid, creator;
+    std::string type, pid, creator, source;
     std::vector<GDEFSTOR_ModelItem> items;
     std::vector<std::string> langs;
     std::vector<std::vector<GDEFSTOR_Value>> vals;
@@ -391,6 +391,9 @@ inline GDEFSTOR_Result C_entity(void * ctx, const GDEFSTOR_ModelEntity * e) {
   x.type.assign(e->type, e->type_len);
   x.pid.assign(e->public_id, e->public_id_len);
   x.creator.assign(e->creator, e->creator_len);
+  x.source.assign(
+      e->source_language == nullptr ? "" : e->source_language,
+      e->source_language_len);
   return GDEFSTOR_OK;
 }
 
@@ -490,6 +493,7 @@ inline GDEFSTOR_Result TeeScan(void * ctx, const char * type, size_t type_len,
     x.e.type = x.type.data();
     x.e.public_id = x.pid.data();
     x.e.creator = x.creator.data();
+    x.e.source_language = x.source.data();
     rc = visitor->entity(visitor->ctx, &x.e);
     for (size_t i = 0; rc == GDEFSTOR_OK && i < x.items.size(); i++) {
       for (size_t k = 0; k < x.vals[i].size(); k++) {
