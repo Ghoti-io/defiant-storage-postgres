@@ -604,6 +604,15 @@ TEE_FWD(draft_get, GDEFSTOR_Result, (void * ctx, void * x, const char * a,
     (t->inner.ctx, x, a, b, c, d, v))
 TEE_FWD(draft_delete, GDEFSTOR_Result, (void * ctx, void * x,
     const char * a, size_t b), (t->inner.ctx, x, a, b))
+TEE_FWD(type_list, GDEFSTOR_Result, (void * ctx, void * x, const char * a,
+    size_t b, const GDEFSTOR_ModelVisitor * v), (t->inner.ctx, x, a, b, v))
+TEE_FWD(reference_values, GDEFSTOR_Result, (void * ctx, void * x,
+    const char * a, size_t b, const GDEFSTOR_Type * y, size_t f,
+    GDEFSTOR_ModelReferenceFn fn, void * fc),
+    (t->inner.ctx, x, a, b, y, f, fn, fc))
+TEE_FWD(draft_list, GDEFSTOR_Result, (void * ctx, void * x, const char * a,
+    size_t b, const char * c, size_t d, const GDEFSTOR_ModelVisitor * v),
+    (t->inner.ctx, x, a, b, c, d, v))
 TEE_FWD(rebuild, GDEFSTOR_Result, (void * ctx, void * x), (t->inner.ctx, x))
 TEE_FWD(dump, GDEFSTOR_Result, (void * ctx, const char * a, size_t b, int w,
     const GDEFSTOR_ModelVisitor * v), (t->inner.ctx, a, b, w, v))
@@ -635,6 +644,9 @@ inline GDEFSTOR_ModelBackend TeeOf(Tee * t, const GDEFSTOR_ModelBackend & inner)
   b.draft_put = Tee_draft_put;
   b.draft_get = Tee_draft_get;
   b.draft_delete = Tee_draft_delete;
+  b.type_list = Tee_type_list;
+  b.reference_values = Tee_reference_values;
+  b.draft_list = Tee_draft_list;
   b.query = Tee_query;
   b.rebuild = Tee_rebuild;
   b.dump = Tee_dump;
