@@ -181,8 +181,9 @@ class Pool : public ::testing::Test {
     GDEFSTOR_Query q;
     std::memset(&q, 0, sizeof q);
     q.size = sizeof q;
-    q.language = "en";
-    q.language_len = 2;
+    static const GDEFSTOR_QueryLanguage one = {"en", 2};
+    q.languages = &one;
+    q.language_count = 1;
     q.where = &leaf;
     q.limit = 50;
     std::vector<std::string> ids;
@@ -406,8 +407,9 @@ TEST_F(Pool, AReadOfATenantWithNoStoreMakesNothing) {
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, gdefstor_type_get(store, "t9", 2,
       "site.note", 9, &type));
   uint64_t n = 7;
+  const GDEFSTOR_QueryLanguage en = {"en", 2};
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, gdefstor_entity_count(store, "t9", 2,
-      "site.note", 9, "en", 2, nullptr, &n));
+      "site.note", 9, &en, 1, nullptr, &n));
   pgrig::Side side(pgrig::S().conninfo);
   EXPECT_EQ("0", side.One("SELECT count(*) FROM pg_namespace WHERE nspname = '" +
                           Schema("t9") + "'"));

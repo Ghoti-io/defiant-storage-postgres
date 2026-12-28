@@ -388,12 +388,15 @@ struct Q {
   }
 };
 
+/* One language, "en". */
+const GDEFSTOR_QueryLanguage kOne = {"en", 2};
+
 GDEFSTOR_Query Page(const GDEFSTOR_QueryNode * where, uint64_t limit = 20) {
   GDEFSTOR_Query q;
   std::memset(&q, 0, sizeof q);
   q.size = sizeof q;
-  q.language = "en";
-  q.language_len = 2;
+  q.languages = &kOne;
+  q.language_count = 1;
   q.where = where;
   q.limit = limit;
   return q;
@@ -544,7 +547,7 @@ TEST_F(Scale, AFilteredCountUsesTheFieldIndex) {
       q.Values({Txt("b123")}));
   auto c = Measure([&]() {
     ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_count(g_big->store, kTenant, 2,
-        "shop.order", 10, "en", 2, where, &n));
+        "shop.order", 10, &kOne, 1, where, &n));
   });
   EXPECT_EQ(uint64_t(g_big->orders / 1000), n);
   ExpectPlanNames(c, "shop.order", {IndexOf("shop.order", "bucket")});
