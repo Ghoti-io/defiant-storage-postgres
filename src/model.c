@@ -114,6 +114,8 @@ static void fill_dialect(GDEFSSQL_Dialect * d) {
   /* A deleted key row is a dead tuple until a vacuum; FULL writes the table
    * anew, so the old pages go with it (dialect.h, key_vacuum). */
   d->key_vacuum = "VACUUM (FULL) ";
+  /* The position of a text in a text, by code points (text predicates). */
+  d->text_position = "strpos";
 }
 
 void gdefspg_dialect(GDEFSSQL_Dialect * out) {
