@@ -36,7 +36,7 @@ port of its own with backups of its own.
 
 | What | How |
 | --- | --- |
-| a connection | `PQconnectdbParams` with the caller's conninfo, `client_encoding=UTF8`, and the session options: `-c lock_timeout=<GDEFSPG_Options::lock_timeout_ms>` (default 5000 ms; 0 is refused), added to any `options` the conninfo has |
+| a connection | `PQconnectdbParams` with the caller's conninfo, `client_encoding=UTF8`, and the session options: `-c lock_timeout=<GDEFSPG_Options::lock_timeout_ms>` (default 5000 ms; 0 is refused) and `-c jit=off` (a statement here runs once per request, and compiling it takes longer than running it), added to any `options` the conninfo has |
 | the pool | idle connections shared by every tenant (`idle_connections`, default 8) |
 | after an error | the connection is closed, never pooled: a statement that failed, a commit that failed, a connection returned inside a transaction (AD-14) |
 | prepared statements | per connection, keyed by tenant and statement text (`statement_cache`, default 64, least recently used evicted with `PQclosePrepared`) |
@@ -46,8 +46,13 @@ port of its own with backups of its own.
 
 The session settings are connection options, applied by the server at
 connect and the same on every connection. They are the "session settings"
-this library adds; `lock_timeout` bounds every wait for a lock, that of a
+this library adds (`jit=off` and `lock_timeout`); `lock_timeout` bounds every wait for a lock, that of a
 schema step and that of a concurrent index build (AD-15).
+
+A nested query is one statement (`nested_query`), and one of many lists over
+several types can be hundreds of kilobytes of SQL. The server needs memory in
+proportion to plan and run it: the conformance suite's largest ones kill a
+server held to 512 MB, so `tools/pg-test.sh` gives its server 2 GB.
 
 Records, counters and the outbox (story S6a) are tables of the tenant's
 schema written in the write's `SERIALIZABLE` transaction, so Postgres itself

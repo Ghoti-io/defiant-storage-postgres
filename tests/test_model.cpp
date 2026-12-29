@@ -75,6 +75,13 @@ void Refused(void * ctx, int result, const char * text, size_t len) {
                 << std::string(text, len);
 }
 
+/* The state of the planner the stores below are opened into. The sweeps run
+ * with their tables never analyzed, as every other case here does, and again
+ * in each of the other two. */
+enum Plans { kAsOpened, kAnalyzed, kGenericPlan };
+Plans g_plans = kAsOpened;
+long g_analyzes = 0;
+
 }  // namespace
 
 void (*ModelBackendHook)(GDEFSTOR_ModelBackend *) = nullptr;
@@ -84,6 +91,9 @@ extern "C" GDEFSTOR_Result ModelOpen(GDEFSTOR_Store ** out,
   Opened o;
   o.conninfo = pgrig::ThreadConninfo();
   o.prefix = pgrig::NewPrefix();
+  if (g_plans == kGenericPlan) {
+    o.conninfo += " options='-c plan_cache_mode=force_generic_plan'";
+  }
   GDEFSPG_Options opts = pgrig::Options(o.conninfo, o.prefix);
   opts.on_refusal = Refused;
   /* A concurrent index build waits for every older transaction in the
@@ -100,6 +110,16 @@ extern "C" GDEFSTOR_Result ModelOpen(GDEFSTOR_Store ** out,
     ADD_FAILURE() << "the compiled query and the reference scan disagree:\n"
                   << what;
   };
+  if (g_plans == kAnalyzed) {
+    std::string conninfo = o.conninfo;
+    o.tee->before_query = [conninfo]() {
+      pgrig::Side side(conninfo);
+      PGresult * r = PQexec(side.c, "ANALYZE");
+      EXPECT_EQ(PGRES_COMMAND_OK, PQresultStatus(r));
+      PQclear(r);
+      g_analyzes++;
+    };
+  }
   GDEFSTOR_ModelBackend teed = tee::TeeOf(o.tee, model);
   if (ModelBackendHook != nullptr) {
     ModelBackendHook(&teed);
@@ -148,7 +168,61 @@ GDEFSTOR_Result KeyStoreOpen(const GDEFSTOR_KeyCipher * cipher,
 }
 
 #include "model.inc"
+namespace model_conformance {
+#include "nested.inc"
+#include "membership.inc"
+} // namespace model_conformance
 #include "keystore.inc"
+
+/* ---- the sweeps again, after ANALYZE and with a generic plan ------------- */
+
+namespace {
+
+template <class Base>
+class Planned : public Base, public ::testing::WithParamInterface<Plans> {
+ protected:
+  void SetUp() override {
+    g_plans = this->GetParam();
+    Base::SetUp();
+  }
+  void TearDown() override {
+    Base::TearDown();
+    g_plans = kAsOpened;
+  }
+};
+
+std::string PlanName(const ::testing::TestParamInfo<Plans> & info) {
+  return info.param == kAnalyzed ? "Analyzed" : "GenericPlan";
+}
+
+using PlannedMembership = Planned<model_conformance::membership::ModelMembership>;
+using PlannedNested = Planned<model_conformance::nested::ModelNestedSweep>;
+
+TEST_P(PlannedMembership, TheSweepsHold) {
+  long before = g_analyzes;
+  AColumnAgainstEveryKindOfOperandOfTheRecord();
+  AColumnAgainstTheCreatorTheIdAndANumber();
+  AColumnInOtherRelations();
+  ARowNotTiedToAColumnOfTheRecord();
+  if (GetParam() == kAnalyzed) {
+    EXPECT_GT(g_analyzes, before);
+  }
+}
+
+TEST_P(PlannedNested, TheSweepHolds) {
+  long before = g_analyzes;
+  RunSweep();
+  if (GetParam() == kAnalyzed) {
+    EXPECT_GT(g_analyzes, before);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Plans, PlannedMembership,
+    ::testing::Values(kAnalyzed, kGenericPlan), PlanName);
+INSTANTIATE_TEST_SUITE_P(Plans, PlannedNested,
+    ::testing::Values(kAnalyzed, kGenericPlan), PlanName);
+
+}  // namespace
 
 /* ---- two writers, one narrowing a target list ----------------------------- */
 

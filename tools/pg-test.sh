@@ -6,7 +6,7 @@
 #
 # Starts docker.io/library/postgres by its pinned digest (18.6,
 # linux/amd64) in podman or docker, on 127.0.0.1 and a random port, with a
-# random password and a 512 MB memory cap; waits until it accepts
+# random password and a 2 GB memory cap; waits until it accepts
 # connections; runs COMMAND in the build image (the one this repository's
 # Containerfile defines, which has libpq) on the host's network with
 # GDEFSPG_TEST_CONNINFO naming the server; and removes the server on every
@@ -86,6 +86,10 @@ if ! "$ENGINE" image inspect "$PG_IMAGE" >/dev/null 2>&1; then
   fi
 fi
 
+# The memory cap is what the conformance sweep needs: its largest nested
+# queries compile to statements of hundreds of kilobytes, and a server held
+# to 512 MB is killed running one.
+#
 # A random port; another one if it is taken. The server is thrown away after
 # the run, so it does not wait for the disk: the conformance suite's
 # allocation-failure tests make a schema per allocation, and on SQLite the
@@ -93,7 +97,7 @@ fi
 started=0
 for try in 1 2 3 4 5; do
   PORT=$(( 20000 + $(od -An -N2 -tu2 /dev/urandom | tr -d ' ') % 40000 ))
-  if "$ENGINE" run -d --rm --name "$NAME" --memory 512m --memory-swap 512m \
+  if "$ENGINE" run -d --rm --name "$NAME" --memory 2g --memory-swap 2g \
       -p "127.0.0.1:$PORT:5432" -e POSTGRES_PASSWORD="$PW" \
       "$PG_IMAGE" -c fsync=off -c synchronous_commit=off \
       -c full_page_writes=off >/dev/null 2>&1; then

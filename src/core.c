@@ -54,6 +54,8 @@ const char * gdefspg_result_string(GDEFSPG_Result result) {
     return "Internal error";
   case GDEFSPG_ERR_BUSY:
     return "Database busy";
+  case GDEFSPG_ERR_BUDGET:
+    return "Row budget exceeded";
   case GDEFSPG_RESULT_COUNT:
   default:
     return "Unknown error";

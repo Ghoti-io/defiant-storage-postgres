@@ -333,6 +333,8 @@ struct Tee {
   long refusals = 0;
   std::string first_disagreement;
   std::function<void(const std::string &)> on_disagree;
+  /* Run before each query is put to the backend. */
+  std::function<void()> before_query;
 };
 
 struct ScanCtx {
@@ -537,6 +539,9 @@ inline std::string HitsText(const GDEFSTOR_ModelHits & h) {
 inline GDEFSTOR_Result Tee_query(void * ctx, const char * tenant, size_t tlen,
     const GDEFSTOR_ModelPlan * plan, GDEFSTOR_ModelHits * out) {
   Tee * t = (Tee *)ctx;
+  if (t->before_query) {
+    t->before_query();
+  }
   GDEFSTOR_Result rc = t->inner.query(t->inner.ctx, tenant, tlen, plan, out);
   t->queries += 1;
   if (rc != GDEFSTOR_OK) {
@@ -566,6 +571,76 @@ inline GDEFSTOR_Result Tee_query(void * ctx, const char * tenant, size_t tlen,
     }
   }
   gdefstor_model_hits_release(plan->alloc, &ref);
+  return rc;
+}
+
+/* Every row of a nested query's answer, comparable. */
+inline std::string NestedText(const GDEFSTOR_ModelNestedHits & h) {
+  std::string s = "total=" + std::to_string(h.total);
+  for (size_t i = 0; i < h.count; i++) {
+    const GDEFSTOR_ModelNestedRow & r = h.rows[i];
+    s += "\n" + std::to_string(r.node) + " @" + std::to_string(r.position);
+    for (size_t k = 0; k < r.pair_count; k++) {
+      s += " (" + std::to_string(r.list_node[k]) + "," +
+           std::to_string(r.item[k]) + ")";
+    }
+    s += " of " + std::to_string(r.list_total) + ":";
+    for (size_t c = 0; c < h.column_count; c++) {
+      const GDEFSTOR_ModelNestedValue & v = r.values[c];
+      s += " [" + std::to_string(v.value.type) + " " +
+           std::to_string(v.value.integer) + " " + std::to_string(v.value.real) +
+           " " +
+           (v.value.len == 0
+                   ? std::string()
+                   : std::string((const char *)v.value.bytes, v.value.len)) +
+           " " +
+           (v.value.subject_len == 0 ? std::string()
+                                     : std::string((const char *)v.value.subject,
+                                           v.value.subject_len)) +
+           " " +
+           (v.language_len == 0 ? std::string()
+                                : std::string(v.language, v.language_len)) +
+           "]";
+    }
+  }
+  return s;
+}
+
+inline GDEFSTOR_Result Tee_nested_query(void * ctx, const char * tenant,
+    size_t tlen, const GDEFSTOR_ModelNestedPlan * plan,
+    GDEFSTOR_ModelNestedHits * out) {
+  Tee * t = (Tee *)ctx;
+  if (t->before_query) {
+    t->before_query();
+  }
+  GDEFSTOR_Result rc =
+      t->inner.nested_query(t->inner.nested_ctx, tenant, tlen, plan, out);
+  t->queries += 1;
+  if (rc == GDEFSTOR_ERR_UNSUPPORTED || rc == GDEFSTOR_ERR_LIMIT) {
+    t->refusals += 1;
+  }
+  if (rc != GDEFSTOR_OK && rc != GDEFSTOR_ERR_BUDGET) {
+    return rc;
+  }
+  GDEFSTOR_ModelNestedHits ref;
+  std::memset(&ref, 0, sizeof ref);
+  ScanCtx sc{t, tenant, tlen};
+  GDEFSTOR_Result rr = gdefstor_model_nested_scan(plan, TeeScan, &sc, &ref);
+  if (rr == GDEFSTOR_OK || rr == GDEFSTOR_ERR_BUDGET) {
+    std::string a = rc == GDEFSTOR_OK ? NestedText(*out) : "over budget";
+    std::string b = rr == GDEFSTOR_OK ? NestedText(ref) : "over budget";
+    if (a != b) {
+      t->disagreements += 1;
+      std::string what = "sql " + a + "\nref " + b;
+      if (t->first_disagreement.empty()) {
+        t->first_disagreement = what;
+      }
+      if (t->on_disagree) {
+        t->on_disagree(what);
+      }
+    }
+  }
+  gdefstor_model_nested_hits_release(plan->alloc, &ref);
   return rc;
 }
 
@@ -648,6 +723,10 @@ inline GDEFSTOR_ModelBackend TeeOf(Tee * t, const GDEFSTOR_ModelBackend & inner)
   b.reference_values = Tee_reference_values;
   b.draft_list = Tee_draft_list;
   b.query = Tee_query;
+  if (inner.nested_query != nullptr) {
+    b.nested_ctx = t;
+    b.nested_query = Tee_nested_query;
+  }
   b.rebuild = Tee_rebuild;
   b.dump = Tee_dump;
   return b;

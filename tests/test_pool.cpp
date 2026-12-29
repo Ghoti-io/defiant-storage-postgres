@@ -68,6 +68,7 @@ struct Idle {
   std::string search_path;
   std::string session_settings;
   std::string lock_timeout;
+  std::string jit;
   std::string temp_schema;
   int status = 0;
 };
@@ -114,6 +115,7 @@ void OnIdle(void * ctx, void * pgconn) {
       "SELECT coalesce(string_agg(name, ',' ORDER BY name), '') FROM "
       "pg_settings WHERE source = 'session'");
   i.lock_timeout = Ask1(c, "SHOW lock_timeout");
+  i.jit = Ask1(c, "SHOW jit");
   i.temp_schema = Ask1(c, "SELECT pg_my_temp_schema()::oid::text");
   seen->idles.push_back(i);
 }
@@ -266,6 +268,7 @@ TEST_F(Pool, TwoTenantsAlternateOnOneConnectionAndCarryNothing) {
     EXPECT_EQ("0", i.temp_schema);
     EXPECT_EQ((int)PQTRANS_IDLE, i.status);
     EXPECT_EQ("300ms", i.lock_timeout);
+    EXPECT_EQ("off", i.jit);
   }
   /* Every statement names its tenant's schema, never the other's, and a
    * prepared statement is only ever reused on the connection, and by the

@@ -116,6 +116,12 @@ static void fill_dialect(GDEFSSQL_Dialect * d) {
   d->key_vacuum = "VACUUM (FULL) ";
   /* The position of a text in a text, by code points (text predicates). */
   d->text_position = "strpos";
+  /* The planner reorders any plain join and turns a correlated EXISTS into a
+   * join; a LATERAL subquery behind OFFSET 0, and OFFSET 0 in the EXISTS,
+   * keep the order the statement is written for. */
+  d->lateral_joins = 1;
+  d->exists_fence = " OFFSET 0";
+  d->max_joins = 0;
 }
 
 void gdefspg_dialect(GDEFSSQL_Dialect * out) {
@@ -256,6 +262,8 @@ static GDEFSPG_Result to_lib(GDEFSTOR_Result rc) {
     return GDEFSPG_ERR_INVALID;
   case GDEFSTOR_ERR_BUSY:
     return GDEFSPG_ERR_BUSY;
+  case GDEFSTOR_ERR_BUDGET:
+    return GDEFSPG_ERR_BUDGET;
   default:
     return GDEFSPG_ERR_INTERNAL;
   }
@@ -997,8 +1005,9 @@ static GDEFSPG_Result ex_create(const GDEFSPG_Options * options, int keys,
   }
   /* Every connection's session settings, applied by the server at connect:
    * lock_timeout bounds every wait for a lock (AD-15), the index builds'
-   * included; nothing here differs between tenants. */
-  snprintf(session, sizeof session, "-c lock_timeout=%u",
+   * included; nothing here differs between tenants. jit=off: a statement here
+   * is read once per request, and compiling it takes longer than running it. */
+  snprintf(session, sizeof session, "-c lock_timeout=%u -c jit=off",
       options->lock_timeout_ms);
   ex = (Ex *)gcu_allocator_calloc(alloc, 1, sizeof *ex);
   if (ex == NULL) {

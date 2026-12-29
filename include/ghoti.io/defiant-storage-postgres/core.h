@@ -53,6 +53,7 @@ typedef enum GDEFSPG_Result {
   GDEFSPG_ERR_INVALID,     ///< A caller argument is wrong, or a missing row.
   GDEFSPG_ERR_INTERNAL,    ///< A library invariant failed.
   GDEFSPG_ERR_BUSY,        ///< A lock, a serialization conflict or a timeout: retry the call.
+  GDEFSPG_ERR_BUDGET,      ///< A nested query would return more rows than its budget.
   GDEFSPG_RESULT_COUNT     ///< Not a result. Closes the string table.
 } GDEFSPG_Result;
 
