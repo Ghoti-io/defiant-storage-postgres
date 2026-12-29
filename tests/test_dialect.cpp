@@ -47,6 +47,7 @@ TEST(PgDialect, TheDialectPassesTheSqlLayersCheck) {
   gdefspg_dialect(&d);
   EXPECT_EQ(GDEFSSQL_OK, gdefssql_dialect_check(&d));
   EXPECT_STREQ("COLLATE \"C\"", d.text_collation);
+  EXPECT_STREQ("strpos", d.text_position);
   EXPECT_EQ(0, d.nulls_low);
   EXPECT_EQ(1, d.placeholder_numbered);
   EXPECT_STREQ("CONCURRENTLY ", d.index_build);
