@@ -201,8 +201,9 @@ GDEFSTOR_Result End(GDEFSTOR_Write * w, GDEFSTOR_Result op) {
 
 /* One store narrows `related` to posts while the other points p1 at a page,
  * each before either commits, in both orders of the calls and of the commits:
- * one of the two commits, the other is told of a conflict, and no post is
- * left pointing where its type does not allow. */
+ * one of the two commits, the other meets the conflict, which this backend
+ * reports as it does every one the server resolves, ERR_BUSY (try again),
+ * and no post is left pointing where its type does not allow. */
 TEST(PgTargetWriters, ANarrowingAndASaveOfTheDroppedTypeDoNotBothCommit) {
   for (int order = 0; order < 4; order++) {
     SCOPED_TRACE("order " + std::to_string(order));
@@ -252,7 +253,7 @@ TEST(PgTargetWriters, ANarrowingAndASaveOfTheDroppedTypeDoNotBothCommit) {
     }
     EXPECT_NE(narrowing == GDEFSTOR_OK, saving == GDEFSTOR_OK)
         << "narrowing " << narrowing << ", saving " << saving;
-    EXPECT_EQ(GDEFSTOR_ERR_CONFLICT,
+    EXPECT_EQ(GDEFSTOR_ERR_BUSY,
         narrowing == GDEFSTOR_OK ? saving : narrowing)
         << "narrowing " << narrowing << ", saving " << saving;
 
