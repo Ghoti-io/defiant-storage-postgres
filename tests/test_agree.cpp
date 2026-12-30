@@ -379,9 +379,6 @@ void SystemAgree(const std::vector<GDEFSTOR_Store *> & st, uint32_t seed,
   }
 }
 
-/* Memory, SQLite and Postgres give the same answer to every call of seeded
- * sequences of record, counter and outbox calls, and end holding the same
- * rows. */
 /* ---- copies built while saves and chain changes run ---------------------- */
 
 GDEFSTOR_Result WantCopies(GDEFSTOR_Store * s, bool on) {
@@ -461,14 +458,134 @@ void CopiesRace(GDEFSTOR_Store * a, GDEFSTOR_Store * b, qgen::Gen & g,
   EXPECT_EQ("", builder_failed);
 }
 
-/* Built to the end, the copies answer as the current tables do. */
-void CopiesAnswerAlike(GDEFSTOR_Store * s, qgen::Gen & g, uint32_t seed) {
+/* The statements that read a copy table, while @p on. */
+struct CopyReads {
+  bool on = false;
+  std::vector<std::string> sql;
+};
+
+void CopyStatement(void * ctx, const GDEFSPG_StatementStats * st) {
+  auto * seen = static_cast<CopyReads *>(ctx);
+  std::string sql(st->sql, st->sql_len);
+  if (seen->on && sql.find("_l0\"") != std::string::npos) {
+    seen->sql.push_back(sql);
+  }
+}
+
+/* The copies the store lists, and how many of them are ready. */
+void CountCopies(GDEFSTOR_Store * s, size_t * listed, size_t * ready) {
+  GDEFSTOR_CopyList * l = nullptr;
+  *listed = 0;
+  *ready = 0;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_copies_state(s, kTenant, 2, &l));
+  *listed = gdefstor_copies_count(l);
+  for (size_t i = 0; i < *listed; i++) {
+    const char * type = nullptr;
+    const char * chain = nullptr;
+    size_t type_len = 0, chain_len = 0;
+    int is_ready = 0;
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_copies_entry(l, i, &type, &type_len,
+        &chain, &chain_len, &is_ready));
+    *ready += is_ready != 0;
+  }
+  gdefstor_copies_free(l);
+}
+
+/* The plan of @p sql, which keeps its parameters unbound, with sequential
+ * scans turned off: the test's tables are too small for an index to pay. */
+std::string GenericPlan(const std::string & sql) {
+  pgrig::Side side(pgrig::S().conninfo);
+  std::string out;
+  EXPECT_TRUE(side.Exec("SET enable_seqscan = off"));
+  /* The simple protocol: the extended one wants every parameter supplied. */
+  PGresult * r = PQexec(side.c,
+      ("EXPLAIN (GENERIC_PLAN, COSTS OFF) " + sql).c_str());
+  EXPECT_EQ(PGRES_TUPLES_OK, PQresultStatus(r))
+      << PQresultErrorMessage(r) << sql;
+  for (int i = 0; i < PQntuples(r); i++) {
+    out += std::string(PQgetvalue(r, i, 0)) + "\n";
+  }
+  PQclear(r);
+  return out;
+}
+
+/* A filter on a copied field and a sort by it, in French, read the ready copy
+ * through its index, with and without a total. */
+void CopiesAreSought(GDEFSTOR_Store * s, CopyReads & seen) {
+  const GDEFSTOR_QueryLanguage fr = {"fr", 2};
+  GDEFSTOR_NestedTarget target = {};
+  target.size = sizeof target;
+  target.type = "shop.order";
+  target.type_len = 10;
+  GDEFSTOR_NestedSort sort = {};
+  sort.size = sizeof sort;
+  sort.key.kind = GDEFSTOR_QUERY_FIELD;
+  sort.key.field = "number";
+  sort.key.field_len = 6;
+  GDEFSTOR_NestedNode node = {};
+  node.size = sizeof node;
+  node.kind = GDEFSTOR_NESTED_BASE;
+  node.targets = &target;
+  node.target_count = 1;
+  node.sorts = &sort;
+  node.sort_count = 1;
+  GDEFSTOR_NestedQuery q = {};
+  q.size = sizeof q;
+  q.nodes = &node;
+  q.node_count = 1;
+  q.languages = &fr;
+  q.language_count = 1;
+  q.limit = 5;
+  const std::string wanted = "n1";
+  GDEFSTOR_Value value = {};
+  value.type = GDEFSTOR_FIELD_TEXT;
+  value.bytes = reinterpret_cast<const uint8_t *>(wanted.data());
+  value.len = wanted.size();
+  GDEFSTOR_QueryNode eq = {};
+  eq.op = GDEFSTOR_QUERY_EQ;
+  eq.left = sort.key;
+  eq.right.kind = GDEFSTOR_QUERY_VALUES;
+  eq.right.values = &value;
+  eq.right.value_count = 1;
+  for (int filtered = 0; filtered < 2; filtered++) {
+    for (int skip_total = 0; skip_total < 2; skip_total++) {
+      /* A sort with a total reads each record's row by the table's key. */
+      if (!filtered && !skip_total) {
+        continue;
+      }
+      node.require = filtered ? &eq : nullptr;
+      q.skip_total = skip_total;
+      seen.sql.clear();
+      seen.on = true;
+      GDEFSTOR_NestedResult * r = nullptr;
+      ASSERT_EQ(GDEFSTOR_OK, gdefstor_nested_query(s, kTenant, 2, &q, &r));
+      gdefstor_nested_result_free(r);
+      seen.on = false;
+      ASSERT_EQ(1u, seen.sql.size()) << filtered << skip_total;
+      const std::string plan = GenericPlan(seen.sql[0]);
+      EXPECT_NE(std::string::npos, plan.find("_k0_"))
+          << filtered << skip_total << "\n" << seen.sql[0] << "\n" << plan;
+    }
+  }
+}
+
+/* Built to the end, the copies answer as the current tables do, which @p seen
+ * shows were answered from the copies. */
+void CopiesAnswerAlike(GDEFSTOR_Store * s, qgen::Gen & g, uint32_t seed,
+    CopyReads & seen) {
   ASSERT_EQ(GDEFSTOR_OK, WantCopies(s, true));
   for (int remaining = 1, i = 0; remaining != 0; i++) {
     ASSERT_LT(i, 1000);
     ASSERT_EQ(GDEFSTOR_OK,
         gdefstor_copies_build(s, kTenant, 2, 50, &remaining));
   }
+  size_t listed = 0, ready = 0;
+  CountCopies(s, &listed, &ready);
+  ASSERT_LT(0u, listed);
+  ASSERT_EQ(listed, ready);
+  CopiesAreSought(s, seen);
+  seen.sql.clear();
+  seen.on = true;
   std::vector<std::unique_ptr<qgen::Gen::Built>> asked;
   std::vector<std::vector<std::string>> with;
   std::vector<uint64_t> totals;
@@ -481,6 +598,8 @@ void CopiesAnswerAlike(GDEFSTOR_Store * s, qgen::Gen & g, uint32_t seed) {
         Ask(s, "shop.order", asked.back()->q, &with.back(), &total));
     totals.push_back(total);
   }
+  seen.on = false;
+  EXPECT_FALSE(seen.sql.empty()) << "no query read a copy";
   ASSERT_EQ(GDEFSTOR_OK, WantCopies(s, false));
   for (int n = 0; n < 150; n++) {
     std::vector<std::string> ids;
@@ -494,7 +613,10 @@ void CopiesAnswerAlike(GDEFSTOR_Store * s, qgen::Gen & g, uint32_t seed) {
 
 TEST(PgAgreement, CopiesBuiltWhileSavesRunAnswerAlike) {
   Pg pg;
+  CopyReads seen;
   GDEFSPG_Options o = pgrig::Options(pgrig::S().conninfo, pg.prefix);
+  o.on_statement = CopyStatement;
+  o.on_statement_ctx = &seen;
   GDEFSTOR_Store * other = nullptr;
   for (GDEFSTOR_Store ** s : {&pg.store, &other}) {
     GDEFSTOR_ModelBackend model;
@@ -512,10 +634,13 @@ TEST(PgAgreement, CopiesBuiltWhileSavesRunAnswerAlike) {
               "lost\n",
       saves, lost_saves, batches, lost_batches);
   EXPECT_LT(0, batches);
-  CopiesAnswerAlike(pg.store, g, 23);
+  CopiesAnswerAlike(pg.store, g, 23, seen);
   gdefstor_store_destroy(other);
 }
 
+/* Memory, SQLite and Postgres give the same answer to every call of seeded
+ * sequences of record, counter and outbox calls, and end holding the same
+ * rows. */
 TEST(PgAgreement, RecordsCountersAndTheOutboxAgreeOnEveryBackend) {
   int claimed = 0;
   int aborts = 0;
