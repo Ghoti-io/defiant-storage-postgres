@@ -126,6 +126,15 @@ Node Order(int i) {
   return n;
 }
 
+/* A relation's row: its first column one of two hundred names, its second a
+ * customer's region. */
+Node Rel(int i) {
+  Node n;
+  n.Set("c0", Txt(Id('u', i % 200, 3)));
+  n.Set("c1", Txt(Id('r', i % 100, 2)));
+  return n;
+}
+
 Node Cust(int i) {
   Node n;
   n.Set("region", Txt(Id('r', i % 100, 2)));
@@ -184,6 +193,22 @@ class Scale : public ::testing::Test {
         &b.store));
     ASSERT_EQ(GDEFSTOR_OK, Declare(b.store, "shop.cust",
         {Field("region", T, IDX), Field("name", T)}));
+    /* The relations the membership tests ask: one with an index over its
+     * first column alone, one with an index over both and no other. Each test
+     * has its own, so none depends on another's declaration. */
+    ASSERT_EQ(GDEFSTOR_OK, Declare(b.store, "shop.rel",
+        {Field("c0", T, IDX), Field("c1", T)}));
+    ASSERT_EQ(GDEFSTOR_OK, Declare(b.store, "shop.pairrel",
+        {Field("c0", T), Field("c1", T)}, kTenant, {{"c0", 2, "c1", 2}}));
+    for (const char * rel : {"shop.rel", "shop.pairrel"}) {
+      ASSERT_EQ(GDEFSTOR_OK, InWrite(b.store, [&](GDEFSTOR_Write * w) {
+        GDEFSTOR_Result rc = GDEFSTOR_OK;
+        for (int i = 0; rc == GDEFSTOR_OK && i < 2000; i++) {
+          rc = SaveNew(w, rel, Id(rel[5] == 'r' ? 'm' : 'q', i, 5), Rel(i));
+        }
+        return rc;
+      }));
+    }
     ASSERT_EQ(GDEFSTOR_OK, Declare(b.store, "shop.order",
         {Field("number", T, IDX), Field("bucket", T, IDX),
             Field("amount", I, IDX), Field("buyer", R, IDX), Field("note", T),
@@ -681,26 +706,50 @@ TEST_F(Scale, ANestedQueryIsOneStatementThatUsesBothIndexes) {
   EXPECT_EQ(text[0], text[1]);
 }
 
-/* The membership rule over a relation: the related type is reached by the
- * filter's index. */
-TEST_F(Scale, MembershipUsesTheRelatedFieldsIndex) {
-  Q q;
-  GDEFSTOR_QueryOperand theirs = q.Field("note", GDEFSTOR_QUERY_EMPTY_IF_NONE);
+/* The entities of the customers that hold a row of relation @p rel under the
+ * name u007, their region or the empty text in its second column. */
+GDEFSTOR_Query Members(Q & q, const char * rel) {
+  GDEFSTOR_QueryOperand theirs = q.Field("c1", GDEFSTOR_QUERY_EMPTY_IF_NONE);
   GDEFSTOR_QueryOperand mine = q.Field("region",
       GDEFSTOR_QUERY_OUTER | GDEFSTOR_QUERY_EMPTY_IF_NONE);
-  GDEFSTOR_Query query = Page(q.Op(GDEFSTOR_QUERY_EXISTS,
+  return Page(q.Op(GDEFSTOR_QUERY_EXISTS,
       {q.Op(GDEFSTOR_QUERY_AND,
-          {q.Cmp(GDEFSTOR_QUERY_EQ, q.Field("bucket"),
-               q.Values({Txt("b007")})),
+          {q.Cmp(GDEFSTOR_QUERY_EQ, q.Field("c0"), q.Values({Txt("u007")})),
               q.Cmp(GDEFSTOR_QUERY_EQ, theirs, mine)})},
-      "shop.order"));
+      rel));
+}
+
+/* The membership rule over a relation: the related type is reached by its
+ * first column's index. */
+TEST_F(Scale, MembershipUsesTheRelatedFieldsIndex) {
+  Q q;
+  GDEFSTOR_Query query = Members(q, "shop.rel");
   std::vector<std::string> ids;
   uint64_t total = 0;
   auto c = Measure([&]() {
     ASSERT_EQ(GDEFSTOR_OK, Ask(g_big->store, "shop.cust", query, &ids, &total));
   });
-  EXPECT_EQ(0u, total);
-  ExpectPlanNames(c, "shop.cust", {IndexOf("shop.order", "bucket")});
+  /* Region r07's customers, by the ten rows u007 has there. */
+  EXPECT_EQ(uint64_t(kCusts / 100), total);
+  ExpectPlanNames(c, "shop.cust", {IndexOf("shop.rel", "c0")});
+}
+
+/* A tie and a constant over two columns an index is declared over: the index
+ * is built and both are sought in it. */
+TEST_F(Scale, MembershipUsesAnIndexOverTwoColumns) {
+  Q q;
+  GDEFSTOR_Query query = Members(q, "shop.pairrel");
+  std::vector<std::string> ids;
+  uint64_t total = 0;
+  auto c = Measure([&]() {
+    ASSERT_EQ(GDEFSTOR_OK, Ask(g_big->store, "shop.cust", query, &ids, &total));
+  });
+  EXPECT_EQ(uint64_t(kCusts / 100), total);
+  std::string pair = g_big->side->One("SELECT name FROM \"" + g_big->schema +
+      "\".dss_name WHERE role = 17 AND kind = 0 AND tno = $1::bigint",
+      {Tno("shop.pairrel")});
+  ASSERT_NE("<none>", pair) << "no built pair index";
+  ExpectPlanNames(c, "shop.cust", {pair});
 }
 
 }  // namespace

@@ -357,6 +357,9 @@ static void conn_close(Ex * ex, XConn * c) {
   gcu_allocator_free(ex->alloc, c);
 }
 
+/* The session settings a caller's own options may override. */
+static const char kDefaults[] = "-c jit=off";
+
 /* A new connection: the caller's conninfo, with its own options kept and the
  * session settings added (libpq's `options`, applied by the server at
  * connect, the same on every connection, so nothing in them is a tenant's). */
@@ -382,16 +385,21 @@ static GDEFSTOR_Result conn_new(Ex * ex, XConn ** out) {
     }
   }
   if (have != NULL && have[0] != '\0') {
+    /* The server takes the last of two settings of one name: the default
+     * goes before the caller's options, what must hold after them. */
+    size_t d = sizeof kDefaults - 1;
     size_t a = strlen(have);
-    size_t b = strlen(ex->session);
-    merged = (char *)gcu_allocator_malloc(ex->alloc, a + b + 2);
+    size_t b = strlen(ex->session + d + 1);
+    merged = (char *)gcu_allocator_malloc(ex->alloc, d + a + b + 3);
     if (merged == NULL) {
       PQconninfoFree(parsed);
       return GDEFSTOR_ERR_OOM;
     }
-    memcpy(merged, have, a);
-    merged[a] = ' ';
-    memcpy(merged + a + 1, ex->session, b + 1);
+    memcpy(merged, kDefaults, d);
+    merged[d] = ' ';
+    memcpy(merged + d + 1, have, a);
+    merged[d + 1 + a] = ' ';
+    memcpy(merged + d + a + 2, ex->session + d + 1, b + 1);
   }
   PQconninfoFree(parsed);
   /* dbname first, expanded as a connection string; what follows overrides
@@ -1005,9 +1013,10 @@ static GDEFSPG_Result ex_create(const GDEFSPG_Options * options, int keys,
   }
   /* Every connection's session settings, applied by the server at connect:
    * lock_timeout bounds every wait for a lock (AD-15), the index builds'
-   * included; nothing here differs between tenants. jit=off: a statement here
-   * is read once per request, and compiling it takes longer than running it. */
-  snprintf(session, sizeof session, "-c lock_timeout=%u -c jit=off",
+   * included; nothing here differs between tenants. jit=off (kDefaults): a
+   * statement here is read once per request, and compiling it takes longer
+   * than running it; a caller's own jit setting wins (conn_new()). */
+  snprintf(session, sizeof session, "%s -c lock_timeout=%u", kDefaults,
       options->lock_timeout_ms);
   ex = (Ex *)gcu_allocator_calloc(alloc, 1, sizeof *ex);
   if (ex == NULL) {
