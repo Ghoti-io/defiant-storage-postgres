@@ -42,6 +42,10 @@
 #include "tmpdir.h"
 
 #include <cstring>
+#include <thread>
+#include <cstdio>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <random>
@@ -378,6 +382,140 @@ void SystemAgree(const std::vector<GDEFSTOR_Store *> & st, uint32_t seed,
 /* Memory, SQLite and Postgres give the same answer to every call of seeded
  * sequences of record, counter and outbox calls, and end holding the same
  * rows. */
+/* ---- copies built while saves and chain changes run ---------------------- */
+
+GDEFSTOR_Result WantCopies(GDEFSTOR_Store * s, bool on) {
+  static const GDEFSTOR_QueryLanguage fr[] = {{"fr", 2}};
+  static const GDEFSTOR_QueryLanguage ca[] = {{"fr-CA", 5}, {"fr", 2}};
+  static const GDEFSTOR_CopyChain chains[] = {{fr, 1}, {ca, 2}};
+  GDEFSTOR_Write * w = nullptr;
+  GDEFSTOR_Result rc = gdefstor_write_begin(s, kTenant, 2, nullptr, &w);
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  rc = gdefstor_copies_set(w, chains, on ? 2 : 0);
+  if (rc != GDEFSTOR_OK) {
+    gdefstor_write_abort(w);
+    return rc;
+  }
+  return gdefstor_write_commit(w);
+}
+
+/* One thread of saves, translations of @p a's records with the chains turned
+ * off and on between them, against one of build batches on @p b. A call may
+ * lose to the other (BUSY or a conflict) and is made again; nothing else may
+ * fail. */
+void CopiesRace(GDEFSTOR_Store * a, GDEFSTOR_Store * b, qgen::Gen & g,
+    int * saves, int * lost_saves, int * batches, int * lost_batches) {
+  std::atomic<bool> done{false};
+  std::string builder_failed;
+  std::thread builder([&] {
+    int remaining = 1;
+    while (!done.load()) {
+      /* A call with nothing to do is not a batch of the race. */
+      const bool work = remaining != 0;
+      GDEFSTOR_Result rc = gdefstor_copies_build(b, kTenant, 2, 3, &remaining);
+      *batches += work || remaining != 0 || rc != GDEFSTOR_OK;
+      if (rc == GDEFSTOR_ERR_BUSY || rc == GDEFSTOR_ERR_CONFLICT) {
+        *lost_batches += 1;
+      } else if (rc != GDEFSTOR_OK) {
+        builder_failed = gdefstor_result_string(rc);
+        break;
+      } else if (remaining == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+  });
+  GDEFSTOR_Result rc = GDEFSTOR_OK;
+  for (int i = 0; i < 120 && rc == GDEFSTOR_OK; i++) {
+    /* Room for the builder, which an engine's lock would otherwise starve. */
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const std::string pid = g.OrderId(1 + i % g.norders);
+    std::string source = "en";
+    GDEFSTOR_Entity * e = nullptr;
+    if (gdefstor_entity_get(a, kTenant, 2, pid.data(), pid.size(), &e) ==
+        GDEFSTOR_OK) {
+      GDEFSTOR_EntityInfo info;
+      std::memset(&info, 0, sizeof info);
+      info.size = sizeof info;
+      gdefstor_entity_info(e, &info);
+      if (info.source_language_len > 0) {
+        source.assign(info.source_language, info.source_language_len);
+      }
+      gdefstor_entity_free(e);
+    }
+    for (int tries = 0; tries < 1000; tries++) {
+      rc = i % 17 == 16
+               ? WantCopies(a, (i / 17) % 2 == 1)
+               : g.TranslateOne(a, pid, true, source, "fr");
+      *saves += 1;
+      if (rc != GDEFSTOR_ERR_BUSY && rc != GDEFSTOR_ERR_CONFLICT) {
+        break;
+      }
+      *lost_saves += 1;
+    }
+  }
+  done.store(true);
+  builder.join();
+  EXPECT_EQ(GDEFSTOR_OK, rc) << gdefstor_result_string(rc);
+  EXPECT_EQ("", builder_failed);
+}
+
+/* Built to the end, the copies answer as the current tables do. */
+void CopiesAnswerAlike(GDEFSTOR_Store * s, qgen::Gen & g, uint32_t seed) {
+  ASSERT_EQ(GDEFSTOR_OK, WantCopies(s, true));
+  for (int remaining = 1, i = 0; remaining != 0; i++) {
+    ASSERT_LT(i, 1000);
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_copies_build(s, kTenant, 2, 50, &remaining));
+  }
+  std::vector<std::unique_ptr<qgen::Gen::Built>> asked;
+  std::vector<std::vector<std::string>> with;
+  std::vector<uint64_t> totals;
+  for (int n = 0; n < 150; n++) {
+    asked.push_back(std::make_unique<qgen::Gen::Built>());
+    g.Make(*asked.back(), "shop.order");
+    with.emplace_back();
+    uint64_t total = 0;
+    ASSERT_EQ(GDEFSTOR_OK,
+        Ask(s, "shop.order", asked.back()->q, &with.back(), &total));
+    totals.push_back(total);
+  }
+  ASSERT_EQ(GDEFSTOR_OK, WantCopies(s, false));
+  for (int n = 0; n < 150; n++) {
+    std::vector<std::string> ids;
+    uint64_t total = 0;
+    ASSERT_EQ(GDEFSTOR_OK,
+        Ask(s, "shop.order", asked[n]->q, &ids, &total));
+    EXPECT_EQ(ids, with[n]) << "seed " << seed << " query " << n;
+    EXPECT_EQ(total, totals[n]) << "seed " << seed << " query " << n;
+  }
+}
+
+TEST(PgAgreement, CopiesBuiltWhileSavesRunAnswerAlike) {
+  Pg pg;
+  GDEFSPG_Options o = pgrig::Options(pgrig::S().conninfo, pg.prefix);
+  GDEFSTOR_Store * other = nullptr;
+  for (GDEFSTOR_Store ** s : {&pg.store, &other}) {
+    GDEFSTOR_ModelBackend model;
+    ASSERT_EQ(GDEFSPG_OK, gdefspg_model_backend(&o, nullptr, &model));
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_store_open(&model, nullptr, nullptr, s));
+  }
+  qgen::Gen g(23);
+  g.norders = 30;
+  ASSERT_EQ(GDEFSTOR_OK, g.Populate(pg.store));
+  ASSERT_EQ(GDEFSTOR_OK, WantCopies(pg.store, true));
+  int saves = 0, lost_saves = 0, batches = 0, lost_batches = 0;
+  CopiesRace(pg.store, other, g, &saves, &lost_saves, &batches,
+      &lost_batches);
+  std::printf("copies race, PostgreSQL: %d saves, %d lost; %d batches, %d "
+              "lost\n",
+      saves, lost_saves, batches, lost_batches);
+  EXPECT_LT(0, batches);
+  CopiesAnswerAlike(pg.store, g, 23);
+  gdefstor_store_destroy(other);
+}
+
 TEST(PgAgreement, RecordsCountersAndTheOutboxAgreeOnEveryBackend) {
   int claimed = 0;
   int aborts = 0;

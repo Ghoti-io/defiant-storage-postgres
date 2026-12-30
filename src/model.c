@@ -98,6 +98,7 @@ static void fill_dialect(GDEFSSQL_Dialect * d) {
   d->upsert = GDEFSSQL_UPSERT_ON_CONFLICT;
   d->returning = 1;
   d->nulls_low = 0;
+  d->index_nulls_first = " NULLS FIRST";
   d->ddl_transactional = 1;
   d->max_identifier = 63;   /* NAMEDATALEN - 1 */
   d->max_binds = 65535;     /* the protocol's parameter count is 16 bits */
