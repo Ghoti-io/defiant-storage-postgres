@@ -655,6 +655,14 @@ inline GDEFSTOR_Result Tee_nested_query(void * ctx, const char * tenant,
   return rc;
 }
 
+/* A check is the inner backend's: the reference engine refuses nothing the
+ * port has not. */
+inline GDEFSTOR_Result Tee_nested_check(void * ctx, void * txn,
+    const GDEFSTOR_ModelNestedPlan * plan) {
+  Tee * t = (Tee *)ctx;
+  return t->inner.nested_check(t->inner.nested_ctx, txn, plan);
+}
+
 #define TEE_FWD(name, ret, params, args)                                   \
   inline ret Tee_##name params {                                               \
     Tee * t = (Tee *)ctx;                                                      \
@@ -737,6 +745,10 @@ inline GDEFSTOR_ModelBackend TeeOf(Tee * t, const GDEFSTOR_ModelBackend & inner)
   if (inner.nested_query != nullptr) {
     b.nested_ctx = t;
     b.nested_query = Tee_nested_query;
+  }
+  if (inner.nested_check != nullptr) {
+    b.nested_ctx = t;
+    b.nested_check = Tee_nested_check;
   }
   b.rebuild = Tee_rebuild;
   b.dump = Tee_dump;

@@ -123,6 +123,7 @@ static void fill_dialect(GDEFSSQL_Dialect * d) {
   d->lateral_joins = 1;
   d->exists_fence = " OFFSET 0";
   d->max_joins = 0;
+  d->max_statement = 262144; /* the same bound as every engine */
 }
 
 void gdefspg_dialect(GDEFSSQL_Dialect * out) {
